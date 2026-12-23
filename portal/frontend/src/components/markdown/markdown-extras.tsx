@@ -6,6 +6,8 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize, { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
 import { Check, Copy, Loader2 } from "lucide-react";
 import { loadMermaid } from "@/lib/mermaid";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -24,7 +26,32 @@ export const markdownRemarkPlugins: Options["remarkPlugins"] = [
   [remarkMath, { singleDollarTextMath: false }],
 ];
 
+// Raw HTML inside markdown (<sup>, <a id="fn1">, <details>, <br>, tables …)
+// is parsed by rehype-raw, then run through rehype-sanitize so scripts, event
+// handlers, iframes, styles and javascript: URLs are stripped. The schema is
+// GitHub's default with three tweaks:
+// - clobberPrefix "" keeps ids verbatim, so hand-written footnote links like
+//   href="#fn1" still reach <a id="fn1"> (GitHub prefixes "user-content-").
+// - math-inline / math-display classes survive for rehype-katex, which runs
+//   after sanitize (as does rehype-highlight), so their output is untouched.
+// - data: is an allowed image src protocol; markdownUrlTransform below still
+//   limits it to data:image/*.
+const sanitizeSchema: SanitizeSchema = {
+  ...defaultSchema,
+  clobberPrefix: "",
+  attributes: {
+    ...defaultSchema.attributes,
+    code: [["className", /^language-./, "math-inline", "math-display"]],
+  },
+  protocols: {
+    ...defaultSchema.protocols,
+    src: [...(defaultSchema.protocols?.src ?? []), "data"],
+  },
+};
+
 export const markdownRehypePlugins: Options["rehypePlugins"] = [
+  rehypeRaw,
+  [rehypeSanitize, sanitizeSchema],
   rehypeHighlight,
   rehypeKatex,
 ];
