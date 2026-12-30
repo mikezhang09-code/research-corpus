@@ -40,6 +40,7 @@ import { FlashcardEditorModal } from "./FlashcardEditorModal";
 import { NoteEditorModal } from "./NoteEditorModal";
 import { useIsViewer } from "@/hooks/use-role";
 import { JsxModal } from "./JsxModal";
+import { RelatedDataBar } from "./RelatedDataBar";
 
 // ---- category config ----
 
@@ -234,8 +235,8 @@ function MarkdownBody({ content, fontSize, idPrefix }: { content: string; fontSi
 
 export function MarkdownModal({
   notebookId,
-  fileId,
-  title,
+  fileId: initialFileId,
+  title: initialTitle,
   onClose,
 }: {
   /** Folio id, or null for a free-form file. */
@@ -244,6 +245,10 @@ export function MarkdownModal({
   title: string;
   onClose: () => void;
 }) {
+  // The related-files strip can switch to a sibling report, or open a data file on top.
+  const [current, setCurrent] = useState({ fileId: initialFileId, title: initialTitle });
+  const { fileId, title } = current;
+  const [dataFile, setDataFile] = useState<{ fileId: string; title: string } | null>(null);
   const [content, setContent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -298,6 +303,16 @@ export function MarkdownModal({
             </Button>
           </div>
         </div>
+        <RelatedDataBar
+          notebookId={notebookId}
+          currentName={title}
+          currentFileId={fileId}
+          include="all"
+          onOpen={(f) => {
+            if ((f.file_ext ?? "").toLowerCase() === ".json") setDataFile({ fileId: f.id, title: f.title });
+            else { setContent(null); setError(null); setCurrent({ fileId: f.id, title: f.title }); }
+          }}
+        />
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
           {toc.length > 0 && (
             isSidebarOpen ? (
@@ -331,6 +346,9 @@ export function MarkdownModal({
           </div>
         </div>
       </div>
+      {dataFile && (
+        <JsonModal notebookId={notebookId} fileId={dataFile.fileId} title={dataFile.title} onClose={() => setDataFile(null)} />
+      )}
     </div>
   );
 }
