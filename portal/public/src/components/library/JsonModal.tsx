@@ -6,16 +6,22 @@
 // inline (type-preserving), nested object/array cells edit as JSON in the
 // detail panel, and rows can be added/removed; Save rebuilds the original JSON
 // shape and PUTs it back. Non-round-trippable shapes edit as raw JSON text.
+// Value-investing data files (inputs / validation / DCF / RI / ledger) open in
+// a readable "Analysis" view first (ValuationView), with Table and Raw a click away.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DataGrid, renderTextEditor, type Column, type SortColumn, type RowsChangeData } from "react-data-grid";
 import "react-data-grid/lib/styles.css";
-import { X, Loader2, AlertCircle, Table, Braces, Download, Pencil, Eye, Save, CheckCircle2, Plus, Minus } from "lucide-react";
+import { X, Loader2, AlertCircle, Table, Braces, Download, Pencil, Eye, Save, CheckCircle2, Plus, Minus, BarChart3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useIsViewer } from "@/hooks/use-role";
 import { ExpandButton, EXPANDED_MODAL } from "@/components/corpus/Expandable";
 import { getLibraryFileContent, replaceLibraryFileBytes } from "@/lib/api";
 import { analyzeJson, toJson, coerceCell, cellText, isExpandable, type JsonAnalysis } from "@/lib/json-table";
+import { detectValuation, type ValuationKind } from "@/lib/valuation-json";
+import { ValuationView } from "./ValuationView";
+import { RelatedDataBar } from "./RelatedDataBar";
+import { MarkdownModal } from "./FileCard";
 
 type Row = Record<string, unknown> & { __key: number };
 
@@ -26,8 +32,8 @@ function compareValues(a: unknown, b: unknown): number {
 
 export function JsonModal({
   notebookId,
-  fileId,
-  title,
+  fileId: initialFileId,
+  title: initialTitle,
   onSaved,
   onClose,
 }: {
@@ -39,12 +45,18 @@ export function JsonModal({
   onSaved?: () => void;
   onClose: () => void;
 }) {
+  // The related-files strip can switch to a sibling data file in place.
+  const [current, setCurrent] = useState({ fileId: initialFileId, title: initialTitle });
+  const { fileId, title } = current;
   const [raw, setRaw] = useState<string | null>(null);
+  const [parsed, setParsed] = useState<unknown>(null);
+  const [report, setReport] = useState<{ fileId: string; title: string } | null>(null);
+  const [valKind, setValKind] = useState<ValuationKind | null>(null);
   const [analysis, setAnalysis] = useState<JsonAnalysis | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [mode, setMode] = useState<"table" | "raw">("table");
+  const [mode, setMode] = useState<"analysis" | "table" | "raw">("table");
   const [editing, setEditing] = useState(false);
   const readOnly = useIsViewer();
   const [dirty, setDirty] = useState(false);
@@ -70,15 +82,26 @@ export function JsonModal({
     let cancelled = false;
     (async () => {
       try {
+        setRaw(null);
+        setError(null);
+        setDetail(null);
+        setEditing(false);
+        setDirty(false);
         const text = await getLibraryFileContent(notebookId, fileId);
         if (cancelled) return;
         setRaw(text);
         setRawDraft(text);
         try {
-          const a = analyzeJson(JSON.parse(text));
+          const data = JSON.parse(text);
+          const a = analyzeJson(data);
+          const vk = detectValuation(data, title);
+          setParsed(data);
+          setValKind(vk);
           applyAnalysis(a);
-          setMode(a.kind === "table" ? "table" : "raw");
+          setMode(vk ? "analysis" : a.kind === "table" ? "table" : "raw");
         } catch {
+          setParsed(null);
+          setValKind(null);
           setAnalysis({ kind: "tree" });
           setMode("raw");
           setError("Not valid JSON — showing raw text.");
@@ -88,7 +111,7 @@ export function JsonModal({
       }
     })();
     return () => { cancelled = true; };
-  }, [notebookId, fileId, applyAnalysis]);
+  }, [notebookId, fileId, title, applyAnalysis]);
 
   const columns = useMemo<Column<Row>[]>(() => {
     if (analysis?.kind !== "table") return [];
@@ -186,7 +209,12 @@ export function JsonModal({
       await replaceLibraryFileBytes(notebookId, fileId, buf, `${title || "data"}.json`, "application/json");
       setRaw(text);
       setRawDraft(text);
-      try { applyAnalysis(analyzeJson(JSON.parse(text))); } catch { /* keep prior table */ }
+      try {
+        const data = JSON.parse(text);
+        setParsed(data);
+        setValKind(detectValuation(data, title));
+        applyAnalysis(analyzeJson(data));
+      } catch { /* keep prior table */ }
       setDirty(false);
       setSavedAt(Date.now());
       onSaved?.();
@@ -219,6 +247,19 @@ export function JsonModal({
   }
 
   const showTable = mode === "table" && isTable;
+  const showAnalysis = mode === "analysis" && valKind != null && !editing;
+  const modeBtn = (m: "analysis" | "table" | "raw", label: string, Icon: typeof Table, tip: string) => (
+    <button
+      type="button"
+      onClick={() => setMode(m)}
+      title={tip}
+      className={`inline-flex items-center gap-1.5 h-8 px-2.5 font-mono text-[10px] tracking-[0.12em] uppercase border-l border-rule first:border-l-0 transition-colors ${
+        mode === m ? "bg-ink text-paper" : "text-ink-fade hover:text-ink hover:bg-paper-deep"
+      }`}
+    >
+      <Icon className="h-3.5 w-3.5" /> {label}
+    </button>
+  );
 
   return (
     <div
@@ -237,7 +278,14 @@ export function JsonModal({
             )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {isTable && !editing && (
+            {valKind && !editing && (
+              <div className="flex items-center rounded-[1px] border border-rule mr-1 overflow-hidden">
+                {modeBtn("analysis", "Analysis", BarChart3, "Readable valuation view")}
+                {isTable && modeBtn("table", "Table", Table, "Show as a table")}
+                {modeBtn("raw", "Raw", Braces, "Show raw JSON")}
+              </div>
+            )}
+            {!valKind && isTable && !editing && (
               <Button variant="outline" size="sm" className="gap-1.5 h-8 rounded-[1px] mr-1" onClick={() => setMode((m) => (m === "table" ? "raw" : "table"))} title={mode === "table" ? "Show raw JSON" : "Show as a table"}>
                 {mode === "table" ? (<><Braces className="h-3.5 w-3.5" /> Raw</>) : (<><Table className="h-3.5 w-3.5" /> Table</>)}
               </Button>
@@ -254,6 +302,19 @@ export function JsonModal({
             </Button>
           </div>
         </div>
+
+        {!editing && (
+          <RelatedDataBar
+            notebookId={notebookId}
+            currentName={title}
+            currentFileId={fileId}
+            include="all"
+            onOpen={(f) => {
+              if ((f.file_ext ?? "").toLowerCase() === ".json") setCurrent({ fileId: f.id, title: f.title });
+              else setReport({ fileId: f.id, title: f.title });
+            }}
+          />
+        )}
 
         {/* Edit toolbar */}
         {editing && (
@@ -284,6 +345,10 @@ export function JsonModal({
         {raw == null && !error ? (
           <div className="flex items-center gap-2 text-ink-fade font-mono text-[11px] tracking-[0.1em] uppercase p-6">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+          </div>
+        ) : showAnalysis ? (
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+            <ValuationView data={parsed} kind={valKind} title={title} />
           </div>
         ) : showTable ? (
           <div className="json-table flex-1 min-h-0">
@@ -341,6 +406,9 @@ export function JsonModal({
           </div>
         )}
       </div>
+      {report && (
+        <MarkdownModal notebookId={notebookId} fileId={report.fileId} title={report.title} onClose={() => setReport(null)} />
+      )}
     </div>
   );
 }
