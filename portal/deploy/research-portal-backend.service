@@ -9,6 +9,9 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/Documents/research-corpus
 # pydantic-settings loads portal/.env itself (config.py SettingsConfigDict),
 # so no systemd EnvironmentFile is needed.
+# The notebooklm library reads its host from the real environment, though.
+# Google moved NotebookLM to notebook.google.com (old host 301-redirects).
+Environment=NOTEBOOKLM_BASE_URL=https://notebook.google.com
 ExecStart=/home/ubuntu/Documents/research-corpus/.venv/bin/uvicorn portal.backend.main:app --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=3

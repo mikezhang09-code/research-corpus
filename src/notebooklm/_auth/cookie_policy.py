@@ -247,6 +247,9 @@ REQUIRED_COOKIE_DOMAINS: frozenset[str] = frozenset(
         # Playwright storage_state may preserve the leading dot for NotebookLM cookies.
         ".notebooklm.google.com",
         "notebooklm.google.com",
+        # Current app host: carries the per-product OSID binding cookies.
+        ".notebook.google.com",
+        "notebook.google.com",
         ".notebooklm.cloud.google.com",
         "notebooklm.cloud.google.com",
         ".googleusercontent.com",
@@ -462,9 +465,9 @@ def _auth_domain_priority(domain: str) -> int:
     """
     if domain == ".google.com":
         return 4
-    if domain == ".notebooklm.google.com":
+    if domain in (".notebooklm.google.com", ".notebook.google.com"):
         return 3
-    if domain == "notebooklm.google.com":
+    if domain in ("notebooklm.google.com", "notebook.google.com"):
         return 2
     if domain == ".notebooklm.cloud.google.com":
         return 3

@@ -16,9 +16,14 @@ from urllib.parse import urlparse
 
 DEFAULT_BASE_URL = "https://notebooklm.google.com"
 PERSONAL_BASE_HOST = "notebooklm.google.com"
+# Google moved the consumer app to notebook.google.com ("Gemini Notebook");
+# the old host now 301-redirects there. Opt in with
+# NOTEBOOKLM_BASE_URL=https://notebook.google.com (upstream made it the
+# default in notebooklm-py #2067).
+PERSONAL_APP_HOST = "notebook.google.com"
 ENTERPRISE_BASE_HOST = "notebooklm.cloud.google.com"
 
-_ALLOWED_BASE_HOSTS = frozenset({PERSONAL_BASE_HOST, ENTERPRISE_BASE_HOST})
+_ALLOWED_BASE_HOSTS = frozenset({PERSONAL_BASE_HOST, PERSONAL_APP_HOST, ENTERPRISE_BASE_HOST})
 
 STRICT_DECODE_ENV = "NOTEBOOKLM_STRICT_DECODE"
 

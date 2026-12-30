@@ -851,7 +851,9 @@ class TestLoginCommand:
             mock_context = MagicMock()
             mock_page_stale = MagicMock()
             mock_page_stale.url = "https://notebooklm.google.com/"
-            mock_page_stale.content.return_value = '<script>"alice@example.com"</script>'
+            mock_page_stale.content.return_value = (
+                '<script>"SNlM0e":"x" "alice@example.com"</script>'
+            )
             goto_count = 0
 
             def stale_goto(url, **kwargs):
@@ -864,7 +866,9 @@ class TestLoginCommand:
             mock_page_stale.goto.side_effect = stale_goto
             mock_page_recovered = MagicMock()
             mock_page_recovered.url = "https://notebooklm.google.com/"
-            mock_page_recovered.content.return_value = '<script>"bob@example.com"</script>'
+            mock_page_recovered.content.return_value = (
+                '<script>"SNlM0e":"x" "bob@example.com"</script>'
+            )
             mock_context.pages = [mock_page_stale]
             mock_context.new_page.return_value = mock_page_recovered
             mock_context.storage_state.return_value = _required_cookie_state()

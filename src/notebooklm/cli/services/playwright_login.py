@@ -41,7 +41,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -100,6 +100,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 GOOGLE_ACCOUNTS_URL = "https://accounts.google.com/"
+GOOGLE_SIGNIN_URL = "https://accounts.google.com/ServiceLogin"
 
 # Retryable Playwright connection errors. Tracked by string-fragment match
 # because Playwright surfaces them in the error message rather than via
@@ -828,6 +829,13 @@ def run_playwright_login(plan: PlaywrightLoginPlan) -> None:
             return None
         return content if isinstance(content, str) else None
 
+    def _page_has_csrf(page: Any) -> bool:
+        # Signed-in app pages embed the SNlM0e CSRF token; the signed-out
+        # landing does not. Unreadable content is treated as signed in so the
+        # existing wait/validation path decides.
+        content = _capture_page_html(page)
+        return content is None or "SNlM0e" in content
+
     from ...paths import resolve_profile
 
     profile_name = resolve_profile()
@@ -849,6 +857,9 @@ def run_playwright_login(plan: PlaywrightLoginPlan) -> None:
             "args": [
                 "--disable-blink-features=AutomationControlled",
                 "--password-store=basic",  # Avoid macOS keychain encryption for headless compatibility
+                # Software rendering: the GPU process aborts Chromium on some
+                # Linux ARM VMs (e.g. freedreno VK_ERROR_INCOMPATIBLE_DRIVER).
+                "--disable-gpu",
             ],
             "ignore_default_args": ["--enable-automation"],
         }
@@ -913,6 +924,16 @@ def run_playwright_login(plan: PlaywrightLoginPlan) -> None:
                     else:
                         logger.debug("Non-retryable error: %s", error_str)
                         raise
+
+            if url_matches_base_host(page.url) and not _page_has_csrf(page):
+                # notebook.google.com serves a signed-out landing page on the
+                # app host instead of redirecting to accounts.google.com, so
+                # being on the host is not proof of a session. Send the user
+                # through Google sign-in; wait_for_url below sees the return.
+                page.goto(
+                    f"{GOOGLE_SIGNIN_URL}?continue={quote(get_base_url() + '/', safe='')}",
+                    wait_until="commit",
+                )
 
             if url_matches_base_host(page.url):
                 # Persistent browser profile already has a valid session.
