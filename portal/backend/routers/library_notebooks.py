@@ -41,6 +41,7 @@ from ..models import (
     PushToCorpusRequest,
     PushToCorpusResponse,
 )
+from ..nlm_errors import nlm_http_error
 from ..repositories import library_notebooks as repo
 from ..storage import (
     build_zip,
@@ -913,7 +914,7 @@ async def generate_artifact(nb_id: UUID, body: GenerateArtifactRequest):
     try:
         title, content, ext, mime = _build_generated_artifact(kind, raw)
     except ValueError as exc:  # includes json.JSONDecodeError
-        raise HTTPException(502, f"Generation failed: {exc}")
+        raise nlm_http_error("Generation failed", exc) from exc
 
     from datetime import datetime, timezone
 
@@ -1113,7 +1114,7 @@ async def push_to_corpus(nb_id: UUID, body: PushToCorpusRequest):
             try:
                 nb = await client.notebooks.create(body.new_title.strip())  # type: ignore[union-attr]
             except Exception as exc:
-                raise HTTPException(502, f"NotebookLM create failed: {exc}")
+                raise nlm_http_error("NotebookLM create failed", exc) from exc
             notebook_id = nb.id
             notebook_title = nb.title
             db.table("notebooks").upsert(

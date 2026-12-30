@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,8 +35,10 @@ from ..models import (
     SourceUrlRequest,
     SuggestedTopicRead,
 )
+from ..nlm_errors import nlm_http_error, nlm_unavailable_reason
 
 router = APIRouter(prefix="/api/notebooks", tags=["notebooks"])
+logger = logging.getLogger(__name__)
 
 _FORMAT_MAP: dict[str, str] = {
     "audio": "mp3",
@@ -145,7 +148,7 @@ async def delete_notebook(notebook_id: str):
         async with await NotebookLMClient.from_storage() as client:
             await client.notebooks.delete(notebook_id)
     except Exception as exc:
-        raise HTTPException(502, f"Delete failed: {exc}")
+        raise nlm_http_error("Delete failed", exc) from exc
 
     db = get_supabase()
 
@@ -203,7 +206,7 @@ async def rename_notebook(notebook_id: str, req: NotebookRenameRequest):
             async with await NotebookLMClient.from_storage() as client:
                 await client.notebooks.rename(notebook_id, new_title)
         except Exception as exc:
-            raise HTTPException(502, f"Rename failed: {exc}")
+            raise nlm_http_error("Rename failed", exc) from exc
 
     update: dict[str, str | None] = {}
     if new_title is not None:
@@ -235,7 +238,7 @@ async def remove_notebook_from_recent(notebook_id: str):
         async with await NotebookLMClient.from_storage() as client:
             await client.notebooks.remove_from_recent(notebook_id)
     except Exception as exc:
-        raise HTTPException(502, f"Remove-from-recent failed: {exc}")
+        raise nlm_http_error("Remove-from-recent failed", exc) from exc
 
     db = get_supabase()
     db.table("notebooks").update({"hidden": True}).eq("id", notebook_id).execute()
@@ -343,6 +346,23 @@ def download_notebook_artifacts(notebook_id: str, body: BulkDownloadRequest | No
     return resp
 
 
+def _saved_row_to_live(row: dict, only_in_portal: bool = False) -> LiveArtifact:
+    """A portal-saved artifact row (Supabase) as a LiveArtifact."""
+    return LiveArtifact(
+        nlm_id=row["nlm_artifact_id"],
+        title=row.get("title") or row["artifact_type"],
+        artifact_type=row["artifact_type"],
+        file_format=row.get("file_format", "bin"),
+        created_at=row.get("nlm_created_at"),
+        is_completed=row["download_status"] == "done",
+        portal_id=row["id"],
+        download_status=row["download_status"],
+        r2_url=row.get("r2_url"),
+        download_error=row.get("download_error"),
+        only_in_portal=only_in_portal,
+    )
+
+
 @router.get("/{notebook_id}/live-artifacts", response_model=LiveArtifactsResponse)
 async def list_live_artifacts(notebook_id: str, background: BackgroundTasks):
     """Fetch artifacts live from NLM API, merged with portal save state from Supabase.
@@ -362,10 +382,26 @@ async def list_live_artifacts(notebook_id: str, background: BackgroundTasks):
     nb_rows = db.table("notebooks").select("title").eq("id", notebook_id).execute().data
     notebook_title = nb_rows[0]["title"] if nb_rows else None
 
-    async with await NotebookLMClient.from_storage() as client:
-        nlm_artifacts = await client.artifacts.list(notebook_id)
+    # Offline fallback: if NotebookLM can't be reached (expired login, outage),
+    # still list the copies saved in Supabase/R2 instead of failing the page.
+    offline_reason: str | None = None
+    try:
+        async with await NotebookLMClient.from_storage() as client:
+            nlm_artifacts = await client.artifacts.list(notebook_id)
+    except Exception as exc:
+        logger.warning("live-artifacts: NotebookLM unavailable for %s: %s", notebook_id, exc)
+        offline_reason = nlm_unavailable_reason(exc)
+        nlm_artifacts = []
 
     saved_rows = db.table("nlm_artifacts").select("*").eq("notebook_id", notebook_id).execute().data
+    if offline_reason is not None:
+        return LiveArtifactsResponse(
+            notebook_id=notebook_id,
+            notebook_title=notebook_title,
+            artifacts=[_saved_row_to_live(row) for row in saved_rows],
+            offline=True,
+            offline_reason=offline_reason,
+        )
 
     # Reconcile against NLM: drop failed orphans (artifact deleted in Google's
     # UI; nothing of value preserved on our side). Done orphans are kept and
@@ -443,21 +479,7 @@ async def list_live_artifacts(notebook_id: str, background: BackgroundTasks):
         # Only flag as portal-only when we actually preserved a file (status=done).
         # Other states are still in-flight and will resolve naturally.
         is_preserved_orphan = row["download_status"] == "done"
-        artifacts.append(
-            LiveArtifact(
-                nlm_id=row["nlm_artifact_id"],
-                title=row.get("title") or row["artifact_type"],
-                artifact_type=row["artifact_type"],
-                file_format=row.get("file_format", "bin"),
-                created_at=row.get("nlm_created_at"),
-                is_completed=row["download_status"] == "done",
-                portal_id=row["id"],
-                download_status=row["download_status"],
-                r2_url=row.get("r2_url"),
-                download_error=row.get("download_error"),
-                only_in_portal=is_preserved_orphan,
-            )
-        )
+        artifacts.append(_saved_row_to_live(row, only_in_portal=is_preserved_orphan))
 
     return LiveArtifactsResponse(
         notebook_id=notebook_id,
@@ -802,7 +824,7 @@ async def generate_artifact(
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(502, f"NLM generation failed: {exc}")
+            raise nlm_http_error("NLM generation failed", exc) from exc
 
     if not status.task_id:
         raise HTTPException(502, status.error or "NLM did not return a task_id")
@@ -887,7 +909,7 @@ async def create_notebook(req: NotebookCreateRequest):
         try:
             nb = await client.notebooks.create(req.title)
         except Exception as exc:
-            raise HTTPException(502, f"NotebookLM create failed: {exc}")
+            raise nlm_http_error("NotebookLM create failed", exc) from exc
 
     row = {
         "id": nb.id,
@@ -925,7 +947,7 @@ async def add_source_url(notebook_id: str, req: SourceUrlRequest):
         try:
             source = await client.sources.add_url(notebook_id, req.url)
         except Exception as exc:
-            raise HTTPException(502, f"add_url failed: {exc}")
+            raise nlm_http_error("add_url failed", exc) from exc
     return _to_source_read(source)
 
 
@@ -942,7 +964,7 @@ async def add_source_text(notebook_id: str, req: SourceTextRequest):
         try:
             source = await client.sources.add_text(notebook_id, req.title, req.content)
         except Exception as exc:
-            raise HTTPException(502, f"add_text failed: {exc}")
+            raise nlm_http_error("add_text failed", exc) from exc
     return _to_source_read(source)
 
 
@@ -975,7 +997,7 @@ async def add_source_file(notebook_id: str, file: UploadFile = File(...)):
             try:
                 source = await client.sources.add_file(notebook_id, str(tmp_path))
             except Exception as exc:
-                raise HTTPException(502, f"add_file failed: {exc}")
+                raise nlm_http_error("add_file failed", exc) from exc
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return _to_source_read(source)
@@ -1014,7 +1036,7 @@ async def chat_ask(notebook_id: str, req: ChatRequest):
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(502, f"Chat request failed: {exc}")
+        raise nlm_http_error("Chat request failed", exc) from exc
 
     return ChatResponse(
         answer=result.answer,
@@ -1081,7 +1103,7 @@ async def get_notebook_description(notebook_id: str):
         async with await NotebookLMClient.from_storage() as client:
             desc = await client.notebooks.get_description(notebook_id)
     except Exception as exc:
-        raise HTTPException(502, f"Description fetch failed: {exc}")
+        raise nlm_http_error("Description fetch failed", exc) from exc
 
     return NotebookDescriptionResponse(
         summary=desc.summary,
@@ -1115,7 +1137,7 @@ async def research_start(notebook_id: str, req: ResearchStartRequest):
                 req.mode,
             )
     except Exception as exc:
-        raise HTTPException(502, f"Research start failed: {exc}")
+        raise nlm_http_error("Research start failed", exc) from exc
 
     if not result or "task_id" not in result:
         raise HTTPException(502, "Research did not return a task id")
@@ -1134,7 +1156,7 @@ async def research_status(notebook_id: str):
         async with await NotebookLMClient.from_storage() as client:
             result = await client.research.poll(notebook_id)
     except Exception as exc:
-        raise HTTPException(502, f"Research poll failed: {exc}")
+        raise nlm_http_error("Research poll failed", exc) from exc
 
     return ResearchStatusResponse(
         status=result.get("status", "no_research"),
@@ -1175,4 +1197,4 @@ async def research_import(notebook_id: str, req: ResearchImportRequest):
         async with await NotebookLMClient.from_storage(timeout=180.0) as client:
             await client.research.import_sources(notebook_id, req.task_id, payload)
     except Exception as exc:
-        raise HTTPException(502, f"Research import failed: {exc}")
+        raise nlm_http_error("Research import failed", exc) from exc

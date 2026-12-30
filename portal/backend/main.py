@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .config import get_settings
+from .nlm_errors import LOGIN_EXPIRED_DETAIL, is_login_expired
 from .routers import (
     artifacts,
     diagrams,
@@ -51,6 +53,15 @@ def create_app() -> FastAPI:
     app.include_router(free_forms.router)
     app.include_router(diagrams.router)
     app.include_router(stats.router)
+
+    @app.exception_handler(Exception)
+    async def nlm_login_expired_handler(request: Request, exc: Exception):
+        # NotebookLM calls that aren't wrapped in their own try/except (e.g. the
+        # live source list) still get a readable "login expired" 503. Anything
+        # else keeps FastAPI's default 500.
+        if is_login_expired(exc):
+            return JSONResponse(status_code=503, content={"detail": LOGIN_EXPIRED_DETAIL})
+        return PlainTextResponse("Internal Server Error", status_code=500)
 
     @app.get("/api/health")
     async def health():

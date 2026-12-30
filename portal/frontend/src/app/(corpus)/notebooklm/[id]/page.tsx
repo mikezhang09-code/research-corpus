@@ -6,7 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import { markdownRemarkPlugins, markdownRehypePlugins, markdownCodeComponents, markdownUrlTransform } from "@/components/markdown/markdown-extras";
 import {
-  ArrowLeft, Music, Video, FileText, Brain, StickyNote,
+  AlertTriangle, ArrowLeft, Music, Video, FileText, Brain, StickyNote,
   Image, Layers, BarChart2, Database, CheckCircle2, XCircle,
   Loader2, AlertCircle, ExternalLink, RefreshCw, X, Plus, Sparkles, MessageSquare, ChevronLeft, ChevronRight, ChevronDown, Lightbulb, Trash2, Search, Download, CheckSquare, Square,
 } from "lucide-react";
@@ -1465,6 +1465,8 @@ export default function NotebookDetailPage() {
 
   const [artifacts, setArtifacts] = useState<LiveArtifact[]>([]);
   const [notebookTitle, setNotebookTitle] = useState<string | null>(null);
+  // Set when NotebookLM couldn't be reached and only portal-saved copies are listed.
+  const [offlineReason, setOfflineReason] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -1493,6 +1495,7 @@ export default function NotebookDetailPage() {
       const data = await getLiveArtifacts(notebookId);
       setArtifacts(data.artifacts);
       setNotebookTitle(data.notebook_title);
+      setOfflineReason(data.offline ? (data.offline_reason ?? "NotebookLM is unreachable.") : null);
 
       const hasPending = data.artifacts.some(
         (a) => a.download_status === "generating"
@@ -1500,7 +1503,8 @@ export default function NotebookDetailPage() {
             || a.download_status === "downloading"
       );
       if (pollRef.current) clearTimeout(pollRef.current);
-      if (hasPending) {
+      // No point polling for progress while NotebookLM is unreachable.
+      if (hasPending && !data.offline) {
         pollRef.current = setTimeout(() => loadArtifacts(true), 5000);
       }
     } finally {
@@ -1616,6 +1620,21 @@ export default function NotebookDetailPage() {
             </p>
           )}
         </div>
+
+        {offlineReason && (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 border border-terracotta/40 bg-terracotta/5 rounded-[2px] px-4 py-3"
+          >
+            <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-terracotta" />
+            <div className="space-y-0.5">
+              <p className="font-serif text-[14px] text-ink">
+                NotebookLM unavailable — showing your saved copies.
+              </p>
+              <p className="font-serif text-[13px] text-ink-fade">{offlineReason}</p>
+            </div>
+          </div>
+        )}
 
         {sheetOpen && (
           <GenerateActionSheet

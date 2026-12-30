@@ -248,6 +248,9 @@ class LiveArtifactsResponse(BaseModel):
     notebook_id: str
     notebook_title: str | None = None
     artifacts: list[LiveArtifact]
+    # True when NotebookLM couldn't be reached and only portal-saved copies are listed.
+    offline: bool = False
+    offline_reason: str | None = None
 
 
 # ---------------------------------------------------------------------------

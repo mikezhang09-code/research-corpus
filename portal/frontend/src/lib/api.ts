@@ -7,7 +7,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "Content-Type": "application/json", ...init?.headers },
     ...init,
   });
-  if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
+  if (!res.ok) {
+    const text = await res.text();
+    // 503 carries a human-readable reason (e.g. "NotebookLM login expired …");
+    // show that instead of the raw JSON envelope.
+    if (res.status === 503) {
+      try {
+        const detail = (JSON.parse(text) as { detail?: unknown }).detail;
+        if (typeof detail === "string") throw new Error(detail);
+      } catch (e) {
+        if (!(e instanceof SyntaxError)) throw e;
+      }
+    }
+    throw new Error(`API ${res.status}: ${text}`);
+  }
   if (res.status === 204) return undefined as T;
   return res.json();
 }
@@ -260,6 +273,9 @@ export interface LiveArtifactsResponse {
   notebook_id: string;
   notebook_title: string | null;
   artifacts: LiveArtifact[];
+  /** True when NotebookLM couldn't be reached; artifacts are portal-saved copies only. */
+  offline?: boolean;
+  offline_reason?: string | null;
 }
 
 export interface Notebook {

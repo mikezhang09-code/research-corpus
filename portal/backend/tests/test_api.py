@@ -226,3 +226,74 @@ def test_generate_report_happy_path(client, fake_db, make_nlm, monkeypatch):
     assert body["portal_id"] is not None
     # A row was persisted in the generating state.
     assert fake_db.store["nlm_artifacts"][0]["nlm_artifact_id"] == "task-9"
+
+
+# ---------------------------------------------------------------------------
+# NotebookLM unavailable (expired login) — offline fallback + readable errors
+# ---------------------------------------------------------------------------
+
+
+class _LoggedOutNLM:
+    """NotebookLMClient stand-in whose session has expired."""
+
+    @staticmethod
+    async def from_storage():
+        raise ValueError(
+            "CSRF token not found in HTML. Final URL: https://notebook.google.com/\n"
+            "This may indicate the page structure has changed."
+        )
+
+
+@pytest.fixture
+def logged_out_nlm(monkeypatch):
+    import notebooklm
+
+    monkeypatch.setattr(notebooklm, "NotebookLMClient", _LoggedOutNLM)
+
+
+def test_live_artifacts_falls_back_to_saved_copies_when_logged_out(
+    client, fake_db, logged_out_nlm
+):
+    fake_db.seed("notebooks", [{"id": "nb-1", "title": "Saved NB"}])
+    fake_db.seed(
+        "nlm_artifacts",
+        [
+            _full_artifact_row(
+                notebook_id="nb-1",
+                nlm_artifact_id="a-done",
+                title="Done report",
+                download_status="done",
+                r2_url="https://r2/x.md",
+            ),
+            _full_artifact_row(
+                notebook_id="nb-1", nlm_artifact_id="a-failed", download_status="failed"
+            ),
+        ],
+    )
+    r = client.get("/api/notebooks/nb-1/live-artifacts")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["offline"] is True
+    assert "login expired" in body["offline_reason"]
+    assert body["notebook_title"] == "Saved NB"
+    by_id = {a["nlm_id"]: a for a in body["artifacts"]}
+    # Saved copies are listed, not flagged as deleted-in-NotebookLM ...
+    assert by_id["a-done"]["r2_url"] == "https://r2/x.md"
+    assert by_id["a-done"]["only_in_portal"] is False
+    # ... and the offline pass must not run the orphan cleanup.
+    assert "a-failed" in by_id
+    assert len(fake_db.store["nlm_artifacts"]) == 2
+
+
+def test_description_reports_login_expired_as_503(client, logged_out_nlm):
+    r = client.get("/api/notebooks/nb-1/description")
+    assert r.status_code == 503
+    assert "login expired" in r.json()["detail"]
+
+
+def test_unwrapped_nlm_call_reports_login_expired_as_503(fake_db, monkeypatch, logged_out_nlm):
+    monkeypatch.setattr("portal.backend.routers.notebooks.get_supabase", lambda: fake_db)
+    c = TestClient(create_app(), raise_server_exceptions=False)
+    r = c.get("/api/notebooks/nb-1/sources")
+    assert r.status_code == 503
+    assert "login expired" in r.json()["detail"]
